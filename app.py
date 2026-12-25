@@ -1,5 +1,7 @@
 """Stock AI: stock research and paper trading. No real money, no broker."""
-import os, sqlite3, time, urllib.parse, urllib.request
+import os, sqlite3, threading, time, urllib.parse, urllib.request
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 from flask import Flask, Response, redirect, render_template, request
 import yfinance as yf
@@ -34,7 +36,7 @@ def analyse(symbol):
         up, down = d.clip(lower=0).sum(), -d.clip(upper=0).sum()
         rsi = 100 * up / (up + down) if up + down else 50
         signal = "Buy" if fast > slow and rsi < 70 else "Sell" if fast < slow or rsi > 80 else "Hold"
-        return {"price": float(c.iloc[-1]), "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100),
+        return {"day": c.index[-1].date().isoformat(), "price": float(c.iloc[-1]), "change": float((c.iloc[-1] / c.iloc[-2] - 1) * 100),
                 "rsi": float(rsi), "signal": signal}
     return cached("p" + symbol, 300, load)
 
@@ -64,6 +66,53 @@ def portfolio(con):
             held.pop(sym, None)
     return cash, held
 
+BOT_PRESET = "Balanced"
+status = {"text": "starting"}
+
+def market_open():
+    now = datetime.now(ZoneInfo("America/New_York"))
+    return now.weekday() < 5 and (9, 30) <= (now.hour, now.minute) < (16, 0)
+
+def bot_check():
+    if not market_open():
+        return "waiting, the US market is closed"
+    size, stop = PRESETS[BOT_PRESET]
+    today = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    utc_day = datetime.now(timezone.utc).date().isoformat()
+    fresh = 0
+    for sym in SYMBOLS:
+        d = analyse(sym)
+        if not d or d["day"] != today:
+            continue  # no price for today (holiday or data problem)
+        fresh += 1
+        con = db()
+        con.execute("BEGIN IMMEDIATE")
+        cash, held = portfolio(con)
+        sold_today = con.execute("SELECT 1 FROM trades WHERE symbol=? AND side='sell' AND date(at)=?",
+                                 (sym, utc_day)).fetchone()
+        side, qty = None, 0
+        if sym in held:
+            q, cost = held[sym]
+            if d["signal"] == "Sell" or d["price"] * q / cost - 1 <= -stop:
+                side, qty = "sell", q
+        elif d["signal"] == "Buy" and not sold_today:
+            side, qty = "buy", cash * size / d["price"]
+        if side and qty > 0:
+            con.execute("INSERT INTO trades(symbol,side,qty,price) VALUES(?,?,?,?)", (sym, side, qty, d["price"]))
+        con.commit()
+        con.close()
+    return "checked the market" if fresh else "waiting, no prices for today"
+
+def bot_loop():
+    while True:
+        try:
+            result = bot_check()
+        except Exception as e:
+            print("bot error:", e, flush=True)
+            result = "had an error, trying again soon"
+        status["text"] = result + " at " + datetime.now(timezone.utc).strftime("%H:%M UTC")
+        time.sleep(300)
+
 @app.before_request
 def guard():
     pw = os.getenv("APP_PASSWORD")
@@ -89,8 +138,10 @@ def home():
         positions.append((s, q, price, pnl * 100, pnl <= -PRESETS[preset][1]))
     log = con.execute("SELECT at,side,symbol,qty,price FROM trades ORDER BY id DESC LIMIT 10").fetchall()
     con.close()
-    return render_template("index.html", rows=rows, cash=cash, total=total, positions=positions, log=log,
+    page = render_template("index.html", rows=rows, cash=cash, total=total, positions=positions, log=log,
                            preset=preset, presets=PRESETS, news={t: news(t) for t in TOPICS})
+    note = "<p><b>Auto bot is on</b> (Balanced): " + status["text"] + ".</p>"
+    return page.replace("<h1>Stock AI</h1>", "<h1>Stock AI</h1>" + note)
 
 @app.post("/trade")
 def trade():
@@ -108,3 +159,5 @@ def trade():
         con.commit()
         con.close()
     return redirect("/?preset=" + preset)
+
+threading.Thread(target=bot_loop, daemon=True).start()
