@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="300"><title>Stock AI</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.5 "Segoe UI",system-ui,sans-serif;max-width:40rem;margin:auto;padding:1rem;background:light-dark(#eef2f6,#101c2c);color:light-dark(#14243a,#e6edf5)}
+h1{font-size:2rem;margin:0}h2{margin-top:2rem;border-bottom:2px solid #2f6fb0}
+.row{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.6rem 0;border-bottom:1px solid #8884}
+button,select{font:inherit;padding:.4rem .8rem}a{color:inherit}
+</style>
+<h1>Stock AI</h1>
+<p>Paper money only. Portfolio ${{ "%.2f"|format(total) }}, cash ${{ "%.2f"|format(cash) }}.</p>
+<form><label>Risk preset <select name="preset" onchange="this.form.submit()">
+{% for p in presets %}<option {{ "selected" if p==preset }}>{{p}}</option>{% endfor %}</select></label></form>
+<h2>Watchlist</h2>
+{% for s,d in rows.items() %}<div class="row">
+{% if d %}<span><b>{{s}}</b> ${{ "%.2f"|format(d.price) }} ({{ "%+.1f"|format(d.change) }}%)<br>{{d.signal}} signal, RSI {{ d.rsi|round|int }}</span>
+<form method="post" action="/trade"><input type="hidden" name="symbol" value="{{s}}"><input type="hidden" name="preset" value="{{preset}}">
+<button name="side" value="buy">Buy</button> <button name="side" value="sell">Sell all</button></form>
+{% else %}<span><b>{{s}}</b> price unavailable, try again in 5 minutes</span>{% endif %}</div>{% endfor %}
+<h2>Positions</h2>
+{% for s,q,price,pnl,stop in positions %}<div class="row"><span><b>{{s}}</b> {{ "%.3f"|format(q) }} shares</span><span>{{ "%+.1f"|format(pnl) }}%{% if stop %} (stop-loss reached){% endif %}</span></div>
+{% else %}<p>No positions yet. Tap Buy to make a practice trade.</p>{% endfor %}
+<h2>Recent trades</h2>
+{% for at,side,s,q,price in log %}<div class="row"><span>{{side|title}} {{s}} at ${{ "%.2f"|format(price) }}</span><small>{{at}} UTC</small></div>{% else %}<p>No trades yet.</p>{% endfor %}
+<h2>News</h2>
+{% for t,items in news.items() %}<h3>{{t}}</h3>{% for title,link in items %}<p><a href="{{link}}">{{title}}</a></p>{% else %}<p>No headlines loaded.</p>{% endfor %}{% endfor %}
